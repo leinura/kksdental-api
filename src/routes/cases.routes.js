@@ -4,11 +4,35 @@ const { requireAuth, requireRole } = require("../middleware/auth");
 const { generateCaseCode } = require("../utils/codeGenerator");
 const { notifyAdmins } = require("../utils/notifyAdmins");
 const { computeOrderPricing } = require("../utils/priceLookup");
+const {
+  createScannerUploadUrl,
+  parseScannerFile,
+  createScannerDownloadUrl,
+} = require("../utils/scannerStorage");
 
 const router = express.Router();
 const prisma = new PrismaClient();
 
 router.use(requireAuth);
+
+// POST /api/cases/scanner-upload-url - step 1 of attaching optional Scanner
+// Data to an order (STL / zip / tar / compressed). Dentist only. The app sends
+// the file name + size, gets back a short-lived signed link, and uploads the
+// file straight to Supabase Storage (it never passes through this server).
+// The order itself is saved afterwards with just { path, name, size }.
+router.post("/scanner-upload-url", requireRole("DENTIST"), async (req, res) => {
+  try {
+    const { fileName, fileSize } = req.body;
+    const result = await createScannerUploadUrl({
+      clinicId: req.user.clinicId,
+      fileName,
+      fileSize,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message || "Could not start the upload" });
+  }
+});
 
 // POST /api/cases - Billing screen: new order for an already-registered patient.
 // Supports all pricing paths (see priceLookup.js) - the frontend sends
@@ -40,6 +64,7 @@ router.post("/", requireRole("DENTIST"), async (req, res) => {
     comment,
     customRequestNote,
     photos,
+    scannerFile, // optional { path, name, size } from /scanner-upload-url
   } = req.body;
 
   if (!patientId) {
@@ -56,6 +81,8 @@ router.post("/", requireRole("DENTIST"), async (req, res) => {
     if (!patient || patient.clinicId !== req.user.clinicId) {
       return res.status(404).json({ error: "Patient not found for this clinic" });
     }
+
+    const scannerData = parseScannerFile(scannerFile, req.user.clinicId);
 
     const pricing = await computeOrderPricing({
       serviceId,
@@ -93,6 +120,7 @@ router.post("/", requireRole("DENTIST"), async (req, res) => {
           unitPrice: pricing.unitPrice,
           totalPrice: pricing.totalPrice,
           createdById: req.user.id,
+          ...scannerData,
         },
       });
 
@@ -137,7 +165,7 @@ router.post("/", requireRole("DENTIST"), async (req, res) => {
     res.status(201).json(newCase);
   } catch (err) {
     console.error("Create case error:", err);
-    res.status(400).json({ error: err.message || "Failed to create order" });
+    res.status(err.status || 400).json({ error: err.message || "Failed to create order" });
   }
 });
 
@@ -202,6 +230,34 @@ router.get("/:id", async (req, res) => {
   }
 
   res.json(singleCase);
+});
+
+// GET /api/cases/:id/scanner-download - short-lived download link for an
+// order's Scanner Data. Admin and lab staff can open any order's file; a
+// dentist only their own clinic's.
+router.get("/:id/scanner-download", async (req, res) => {
+  const { id } = req.params;
+
+  const singleCase = await prisma.case.findUnique({
+    where: { id },
+    select: { clinicId: true, scannerFilePath: true, scannerFileName: true },
+  });
+
+  if (!singleCase) return res.status(404).json({ error: "Order not found" });
+
+  if (req.user.role === "DENTIST" && singleCase.clinicId !== req.user.clinicId) {
+    return res.status(403).json({ error: "You don't have access to this order" });
+  }
+  if (!singleCase.scannerFilePath) {
+    return res.status(404).json({ error: "This order has no scanner data" });
+  }
+
+  try {
+    const url = await createScannerDownloadUrl(singleCase.scannerFilePath, singleCase.scannerFileName);
+    res.json({ url, fileName: singleCase.scannerFileName });
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message || "Could not get the scanner file" });
+  }
 });
 
 // PATCH /api/cases/:id/status - Track Orders: update delivery/payment status.

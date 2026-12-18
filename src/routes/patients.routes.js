@@ -4,6 +4,7 @@ const { requireAuth, requireRole } = require("../middleware/auth");
 const { generatePatientCode, generateCaseCode } = require("../utils/codeGenerator");
 const { notifyAdmins } = require("../utils/notifyAdmins");
 const { computeOrderPricing } = require("../utils/priceLookup");
+const { parseScannerFile } = require("../utils/scannerStorage");
 
 const router = express.Router();
 const prisma = new PrismaClient();
@@ -32,6 +33,7 @@ router.post("/register", requireRole("DENTIST"), async (req, res) => {
     archLower,
     comment, // optional free-text note from the clinic
     photos, // optional array of base64 data-URI strings
+    scannerFile, // optional { path, name, size } from /api/cases/scanner-upload-url
   } = req.body;
 
   if (!fullName || !gender || !age || !serviceId || !serviceTypeId) {
@@ -50,6 +52,8 @@ router.post("/register", requireRole("DENTIST"), async (req, res) => {
         error: `A patient named "${existing.fullName}" is already registered (ID: ${existing.patientCode}). Use Billing to search for and select the existing patient instead of registering them again.`,
       });
     }
+
+    const scannerData = parseScannerFile(scannerFile, req.user.clinicId);
 
     const pricing = await computeOrderPricing({
       serviceId,
@@ -98,6 +102,7 @@ router.post("/register", requireRole("DENTIST"), async (req, res) => {
           unitPrice: pricing.unitPrice,
           totalPrice: pricing.totalPrice,
           createdById: req.user.id,
+          ...scannerData,
         },
       });
 
@@ -143,7 +148,7 @@ router.post("/register", requireRole("DENTIST"), async (req, res) => {
     res.status(201).json(result);
   } catch (err) {
     console.error("Patient registration error:", err);
-    res.status(400).json({ error: err.message || "Failed to register patient" });
+    res.status(err.status || 400).json({ error: err.message || "Failed to register patient" });
   }
 });
 

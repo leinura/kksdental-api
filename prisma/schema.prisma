@@ -271,6 +271,11 @@ model Case {
   toothNumbers   String[] // FDI two-digit codes, e.g. ["11","12","21"]
   comment        String?        @db.Text
   customRequestNote String?     @db.Text // off-catalog request, e.g. "please call - need X, not in the app"
+  // Optional Scanner Data (STL / zip / tar / compressed) - the file itself
+  // lives in a private Supabase Storage bucket, only its details are stored here.
+  scannerFilePath String?
+  scannerFileName String?
+  scannerFileSize Int?
   pickedUpAt     DateTime?
   photos         CasePhoto[]
   quantity       Int
